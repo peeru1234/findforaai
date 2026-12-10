@@ -13,20 +13,11 @@ import {
   type CampusLandmarkKind,
   type CampusOriginConfig,
 } from '../config/campus';
+import { ITEM_CATEGORIES } from '../constants/categories';
 import { useAppData } from '../context/AppDataContext';
 import type { ItemCategory } from '../types';
 
-const CATEGORIES: ('all' | ItemCategory)[] = [
-  'all',
-  'Electronics',
-  'Keys & Access',
-  'Wallets & IDs',
-  'Bags & Backpacks',
-  'Audio & Wearables',
-  'Academic & Books',
-  'Personal Accessories',
-  'Other',
-];
+const CATEGORIES: ('all' | ItemCategory)[] = ['all', ...ITEM_CATEGORIES];
 
 const LANDMARK_COLORS: Record<CampusLandmarkKind, string> = {
   library: '#38BDF8',

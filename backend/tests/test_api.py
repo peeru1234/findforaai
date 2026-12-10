@@ -73,11 +73,16 @@ def test_unauthenticated_requests_rejected(test_env):
 def test_full_end_to_end_lost_found_match_verify_recover_flow(test_env):
     client, repo = test_env
 
-    # 0. Storage upload endpoint
+    # 0. Storage upload endpoint (valid PNG generated via Pillow)
+    import io
+    from PIL import Image
+
+    buf = io.BytesIO()
+    Image.new("RGB", (32, 32), (18, 28, 48)).save(buf, format="PNG")
     upload_res = client.post(
         "/api/storage/upload",
         headers=_auth("tok-student"),
-        files={"file": ("laptop.png", b"\x89PNG\r\n\x1a\nfakepng", "image/png")},
+        files={"file": ("laptop.png", buf.getvalue(), "image/png")},
     )
     assert upload_res.status_code == 200
     uploaded_img = upload_res.json()

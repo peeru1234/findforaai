@@ -5,6 +5,7 @@ import { AppShell } from '../components/AppShell';
 import { DemoBadge } from '../components/DemoBadge';
 import { ImageUploader } from '../components/ImageUploader';
 import { LocationPickerMap } from '../components/LocationPickerMap';
+import { ITEM_CATEGORIES } from '../constants/categories';
 import { resolveLandmarkCoordinates } from '../config/campus';
 import { DEMO_IMAGES } from '../data/demoData';
 import { useAppData } from '../context/AppDataContext';
@@ -12,17 +13,6 @@ import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
 import { backendApi } from '../lib/api';
 import type { ContactPreference, ItemCategory } from '../types';
-
-const CATEGORIES: ItemCategory[] = [
-  'Electronics',
-  'Keys & Access',
-  'Wallets & IDs',
-  'Bags & Backpacks',
-  'Audio & Wearables',
-  'Academic & Books',
-  'Personal Accessories',
-  'Other',
-];
 
 export const ReportFoundPage: React.FC = () => {
   const { zones, createFoundReport, isSubmitting, isLiveBackend } = useAppData();
@@ -161,7 +151,7 @@ export const ReportFoundPage: React.FC = () => {
                 onChange={(e) => setCategory(e.target.value as ItemCategory)}
                 className="w-full rounded-xl border border-slate-700/80 bg-slate-900/75 px-3.5 py-2.5 text-sm text-white focus:border-cyan-400/60 focus:outline-none"
               >
-                {CATEGORIES.map((c) => (
+                {ITEM_CATEGORIES.map((c) => (
                   <option key={c} value={c}>
                     {c}
                   </option>
@@ -233,7 +223,7 @@ export const ReportFoundPage: React.FC = () => {
                     if (ai.item && ai.item !== 'unknown') setItemName(ai.item);
                     if (ai.brand && ai.brand !== 'unknown') setBrand(ai.brand);
                     if (ai.colour && ai.colour !== 'unknown') setColour(ai.colour);
-                    const matchedCat = CATEGORIES.find(
+                    const matchedCat = ITEM_CATEGORIES.find(
                       (c) => c.toLowerCase() === ai.category.toLowerCase()
                     );
                     if (matchedCat) setCategory(matchedCat);

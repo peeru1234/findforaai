@@ -9,6 +9,23 @@ interface ImageUploaderProps {
   label?: string;
 }
 
+const MAX_IMAGE_BYTES = 6 * 1024 * 1024;
+
+function readFileAsDataUrl(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string') {
+        resolve(reader.result);
+      } else {
+        reject(new Error('Failed to read image file.'));
+      }
+    };
+    reader.onerror = () => reject(new Error('Failed to read image file.'));
+    reader.readAsDataURL(file);
+  });
+}
+
 export const ImageUploader: React.FC<ImageUploaderProps> = ({
   images,
   onChange,
@@ -21,7 +38,7 @@ export const ImageUploader: React.FC<ImageUploaderProps> = ({
   const [error, setError] = useState<string | null>(null);
   const [selectedFiles, setSelectedFiles] = useState<File[]>([]);
 
-  const handleFiles = (fileList: FileList | null) => {
+  const handleFiles = async (fileList: FileList | null) => {
     if (!fileList) return;
     setError(null);
 
@@ -37,28 +54,31 @@ export const ImageUploader: React.FC<ImageUploaderProps> = ({
         setError('Only PNG, JPG, WEBP, or SVG image files are supported.');
         return false;
       }
-      if (f.size > 6 * 1024 * 1024) {
+      if (f.size > MAX_IMAGE_BYTES) {
         setError('Each image must be under 6 MB.');
         return false;
       }
       return true;
     });
 
-    if (validFiles.length > 0 && onFilesChange) {
+    if (validFiles.length === 0) return;
+
+    if (onFilesChange) {
       const nextFiles = [...selectedFiles, ...validFiles].slice(0, maxImages);
       setSelectedFiles(nextFiles);
       onFilesChange(nextFiles);
     }
 
-    validFiles.forEach((file) => {
-      const reader = new FileReader();
-      reader.onload = () => {
-        if (typeof reader.result === 'string') {
-          onChange([...images, reader.result].slice(0, maxImages));
-        }
-      };
-      reader.readAsDataURL(file);
-    });
+    try {
+      const dataUrls = await Promise.all(validFiles.map(readFileAsDataUrl));
+      onChange([...images, ...dataUrls].slice(0, maxImages));
+    } catch {
+      setError('Could not read one or more selected image files.');
+    } finally {
+      if (inputRef.current) {
+        inputRef.current.value = '';
+      }
+    }
   };
 
   return (
@@ -81,7 +101,7 @@ export const ImageUploader: React.FC<ImageUploaderProps> = ({
         onDrop={(e) => {
           e.preventDefault();
           setDragActive(false);
-          handleFiles(e.dataTransfer.files);
+          void handleFiles(e.dataTransfer.files);
         }}
         onClick={() => inputRef.current?.click()}
         role="button"
@@ -108,7 +128,7 @@ export const ImageUploader: React.FC<ImageUploaderProps> = ({
           accept="image/*"
           multiple
           className="hidden"
-          onChange={(e) => handleFiles(e.target.files)}
+          onChange={(e) => void handleFiles(e.target.files)}
         />
       </div>
 
@@ -121,7 +141,12 @@ export const ImageUploader: React.FC<ImageUploaderProps> = ({
               key={`${src.slice(0, 24)}-${idx}`}
               className="group relative h-24 overflow-hidden rounded-xl border border-slate-700/80 bg-slate-950"
             >
-              <img src={src} alt={`Upload preview ${idx + 1}`} className="h-full w-full object-cover" />
+              <img
+                src={src}
+                alt={`Upload preview ${idx + 1}`}
+                loading="lazy"
+                className="h-full w-full object-cover"
+              />
               <button
                 type="button"
                 onClick={(e) => {

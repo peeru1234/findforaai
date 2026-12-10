@@ -93,6 +93,7 @@ class Repository(Protocol):
     def upload_image(
         self, user_id: str, filename: str, content: bytes, content_type: str
     ) -> dict: ...
+    def download_image(self, storage_path: str) -> Optional[bytes]: ...
     def upsert_investigation(self, data: dict) -> dict: ...
     def get_investigation_by_report(self, report_id: str) -> Optional[dict]: ...
     def list_investigations_for_user(self, user_id: str, is_admin: bool) -> list[dict]: ...
@@ -613,6 +614,9 @@ class InMemoryRepository:
             "storage_path": storage_path,
         }
 
+    def download_image(self, storage_path: str) -> Optional[bytes]:
+        return self.storage_blobs.get(storage_path)
+
     def upsert_investigation(self, data: dict) -> dict:
         now = _now_iso()
         report_id = data["report_id"]
@@ -765,6 +769,59 @@ class SupabaseRepository:
             ).execute()
         return self._hydrate_public_item(item)
 
+    def _batch_hydrate_items(self, rows: list[dict]) -> list[dict]:
+        """Hydrates images and private-clue lock flags in 2 constant DB queries (avoids N+1)."""
+        if not rows:
+            return []
+        item_ids = [r["id"] for r in rows]
+        imgs_rows = (
+            self.client.table("item_images")
+            .select("*")
+            .in_("item_id", item_ids)
+            .execute()
+            .data
+            or []
+        )
+        clues_rows = (
+            self.client.table("private_clues")
+            .select("item_id")
+            .in_("item_id", item_ids)
+            .execute()
+            .data
+            or []
+        )
+        imgs_by_item: dict[str, list[dict]] = {}
+        for img in imgs_rows:
+            imgs_by_item.setdefault(img["item_id"], []).append(img)
+        clue_item_ids = {c["item_id"] for c in clues_rows}
+        return [
+            {
+                **r,
+                "has_private_clues_locked": r["id"] in clue_item_ids,
+                "images": imgs_by_item.get(r["id"], []),
+            }
+            for r in rows
+        ]
+
+    def _batch_hydrate_matches(self, match_rows: list[dict]) -> list[dict]:
+        if not match_rows:
+            return []
+        item_ids = list(
+            {m["lost_item_id"] for m in match_rows} | {m["found_item_id"] for m in match_rows}
+        )
+        raw_items = (
+            self.client.table("items").select("*").in_("id", item_ids).execute().data or []
+        )
+        hydrated_by_id = {it["id"]: it for it in self._batch_hydrate_items(raw_items)}
+        return [
+            {
+                **m,
+                "lost_item": hydrated_by_id.get(m["lost_item_id"]),
+                "found_item": hydrated_by_id.get(m["found_item_id"]),
+            }
+            for m in match_rows
+        ]
+
     def list_items(
         self,
         item_type: Optional[str] = None,
@@ -781,18 +838,19 @@ class SupabaseRepository:
             q = q.eq("status", status)
         rows = q.execute().data or []
         term = (search or "").strip().lower()
-        out = []
-        for r in rows:
-            if term and not (
+        filtered = [
+            r
+            for r in rows
+            if not term
+            or (
                 term in r["item_name"].lower()
                 or term in r["brand"].lower()
                 or term in r["description"].lower()
                 or term in r["location"].lower()
                 or term in r.get("case_code", "").lower()
-            ):
-                continue
-            out.append(self._hydrate_public_item(r))
-        return out
+            )
+        ]
+        return self._batch_hydrate_items(filtered)
 
     def get_item(self, item_id: str) -> Optional[dict]:
         res = self.client.table("items").select("*").eq("id", item_id).limit(1).execute()
@@ -895,16 +953,15 @@ class SupabaseRepository:
             .data
             or []
         )
-        out = []
-        for row in rows:
-            lost = self.get_item(row["lost_item_id"])
-            found = self.get_item(row["found_item_id"])
-            if is_admin or (
-                (lost and lost["reporter_id"] == user_id)
-                or (found and found["reporter_id"] == user_id)
-            ):
-                out.append({**row, "lost_item": lost, "found_item": found})
-        return out
+        hydrated = self._batch_hydrate_matches(rows)
+        if is_admin:
+            return hydrated
+        return [
+            m
+            for m in hydrated
+            if (m.get("lost_item") and m["lost_item"]["reporter_id"] == user_id)
+            or (m.get("found_item") and m["found_item"]["reporter_id"] == user_id)
+        ]
 
     def update_match_status(self, match_id: str, status: str) -> None:
         self.client.table("matches").update({"match_status": status}).eq("id", match_id).execute()
@@ -1162,10 +1219,7 @@ class SupabaseRepository:
             .data
             or []
         )
-        return [
-            {**r, "lost_item": self.get_item(r["lost_item_id"]), "found_item": self.get_item(r["found_item_id"])}
-            for r in rows
-        ]
+        return self._batch_hydrate_matches(rows)
 
     def upload_image(
         self, user_id: str, filename: str, content: bytes, content_type: str
@@ -1181,6 +1235,14 @@ class SupabaseRepository:
         signed = self.client.storage.from_(bucket).create_signed_url(storage_path, 60 * 60 * 24 * 7)
         image_url = signed.get("signedURL") or signed.get("signedUrl") or ""
         return {"image_url": image_url, "storage_path": storage_path}
+
+    def download_image(self, storage_path: str) -> Optional[bytes]:
+        try:
+            data = self.client.storage.from_(self.settings.supabase_storage_bucket).download(storage_path)
+            return data if isinstance(data, (bytes, bytearray)) else None
+        except Exception as exc:
+            logger.warning("Storage download failed for %s: %s", storage_path, exc)
+            return None
 
     def upsert_investigation(self, data: dict) -> dict:
         payload = {

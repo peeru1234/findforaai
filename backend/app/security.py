@@ -3,7 +3,9 @@ from __future__ import annotations
 import base64
 import hashlib
 import hmac
+import io
 import logging
+import re
 import secrets
 import time
 from collections import defaultdict, deque
@@ -13,6 +15,7 @@ import jwt
 from cryptography.fernet import Fernet, InvalidToken
 from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from PIL import Image
 
 from .config import Settings, get_settings
 from .schemas import AuthenticatedUser, UserRole
@@ -22,15 +25,23 @@ bearer_scheme = HTTPBearer(auto_error=False)
 
 
 class SlidingWindowRateLimiter:
-    """In-memory per-user/scope sliding-window rate limiter."""
+    """In-memory per-user/scope sliding-window rate limiter with stale-bucket pruning."""
 
-    def __init__(self) -> None:
+    def __init__(self, max_buckets: int = 10_000) -> None:
         self._buckets: dict[str, deque[float]] = defaultdict(deque)
+        self._max_buckets = max_buckets
 
     def check(self, key: str, max_requests: int, window_seconds: int) -> None:
         now = time.monotonic()
-        dq = self._buckets[key]
         cutoff = now - window_seconds
+
+        # Prevent unbounded memory growth from one-off keys
+        if len(self._buckets) > self._max_buckets:
+            stale = [k for k, q in self._buckets.items() if not q or q[-1] < cutoff]
+            for k in stale:
+                del self._buckets[k]
+
+        dq = self._buckets[key]
         while dq and dq[0] < cutoff:
             dq.popleft()
         if len(dq) >= max_requests:
@@ -48,6 +59,79 @@ class SlidingWindowRateLimiter:
 
 
 rate_limiter = SlidingWindowRateLimiter()
+
+
+def validate_uploaded_image(
+    content: bytes,
+    declared_mime: str,
+    max_bytes: int,
+    allow_svg: bool = False,
+) -> str:
+    """
+    Validates uploaded image size, magic bytes / Pillow format decoding,
+    and rejects active scripts inside SVGs. Returns verified MIME type.
+    """
+    if not content or len(content) > max_bytes:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail={
+                "code": "INVALID_IMAGE_SIZE",
+                "message": f"Image must be non-empty and under {max_bytes // (1024 * 1024)} MB.",
+            },
+        )
+
+    allowed_raster = {"image/png": "PNG", "image/jpeg": "JPEG", "image/webp": "WEBP"}
+    if declared_mime == "image/svg+xml":
+        if not allow_svg:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail={
+                    "code": "INVALID_IMAGE_FORMAT",
+                    "message": "Only PNG, JPEG, or WEBP raster images are accepted for this endpoint.",
+                },
+            )
+        text = content.decode("utf-8", errors="ignore").lower()
+        if "<svg" not in text or re.search(r"<script|on\w+\s*=|javascript:", text):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail={
+                    "code": "UNSAFE_SVG_CONTENT",
+                    "message": "SVG payload failed safety validation.",
+                },
+            )
+        return "image/svg+xml"
+
+    if declared_mime not in allowed_raster:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail={
+                "code": "INVALID_FILE_TYPE",
+                "message": "Only PNG, JPG, WEBP" + (", or SVG" if allow_svg else "") + " images are allowed.",
+            },
+        )
+
+    try:
+        with Image.open(io.BytesIO(content)) as img:
+            img.verify()
+            fmt = (img.format or "").upper()
+    except Exception:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail={
+                "code": "CORRUPT_IMAGE",
+                "message": "Uploaded file is not a valid image.",
+            },
+        )
+
+    if fmt not in ("PNG", "JPEG", "WEBP"):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail={
+                "code": "INVALID_IMAGE_FORMAT",
+                "message": f"Unsupported decoded image format: {fmt}.",
+            },
+        )
+    return f"image/{fmt.lower()}"
 
 
 class ClueCipher:

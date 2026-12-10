@@ -51,13 +51,12 @@ def _auth(tok: str) -> dict[str, str]:
 
 def test_gemini_never_fabricates_when_unconfigured(ai_env, monkeypatch):
     import dataclasses
-    import app.main as app_main
 
     client, _ = ai_env
     monkeypatch.setattr(
-        app_main,
+        client.app.state,
         "settings",
-        dataclasses.replace(app_main.settings, gemini_api_key=""),
+        dataclasses.replace(client.app.state.settings, gemini_api_key=""),
     )
     png = _make_png_bytes((15, 20, 35), (30, 30, 30))
 
@@ -115,7 +114,7 @@ def test_gemini_vision_endpoint_with_mocked_gemini_sdk(ai_env, monkeypatch):
             is_gemini_output=True,
         )
 
-    monkeypatch.setattr("app.main.analyze_image_with_gemini", fake_gemini)
+    monkeypatch.setattr("app.gemini_ai.analyze_image_with_gemini", fake_gemini)
 
     res = client.post(
         "/api/ai/analyze-image",

@@ -128,7 +128,10 @@ class NotificationAutomationService:
             candidates = inv.get("candidate_matches", [])
             for cand in candidates:
                 match_id = cand.get("match_id")
-                lost_uid = self.repo.get_item(cand["lost_item_id"])["reporter_id"]
+                lost_item = self.repo.get_item(cand["lost_item_id"])
+                if not lost_item:
+                    continue
+                lost_uid = lost_item["reporter_id"]
                 self.notify_user_once(
                     user_id=lost_uid,
                     dedupe_key=f"bg_match:{match_id}",
@@ -236,11 +239,14 @@ def compute_admin_analytics(repo: Repository) -> dict[str, Any]:
         round((len(recovered_items) / total_lost) * 100.0, 1) if total_lost > 0 else 0.0
     )
 
+    matches_by_id = {
+        m["id"]: m for m in repo.list_matches_for_user("", is_admin=True)
+    }
     durations_hours: list[float] = []
     for rec in completed_recoveries:
         if not rec.get("confirmed_at"):
             continue
-        m = repo.get_match(rec["match_id"])
+        m = matches_by_id.get(rec["match_id"])
         lost = m.get("lost_item") if m else None
         if not lost:
             continue

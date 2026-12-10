@@ -1,18 +1,15 @@
 from __future__ import annotations
 
+import io
 import logging
 import time
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Literal, Optional, TypedDict
 
+from PIL import Image
 from pydantic import BaseModel, Field
 
 from .config import Settings
-from .embeddings import (
-    decode_image_bytes_from_ref,
-    generate_image_embedding,
-    generate_text_embedding,
-)
 from .gemini_ai import (
     GeminiUnavailableError,
     analyze_description_with_gemini,
@@ -33,6 +30,11 @@ from .security import (
     generate_recovery_code,
     hash_recovery_code,
     verify_recovery_code,
+)
+from .services.embedding_service import (
+    compute_and_save_embeddings,
+    ensure_item_embeddings,
+    resolve_first_image_bytes,
 )
 
 logger = logging.getLogger("findora.agents")
@@ -314,15 +316,11 @@ def run_vision_detective_agent(
             raise ValueError(f"Report {report_id} not found.")
 
         imgs = item.get("images") or []
-        text_blob = (
-            f"{item['item_name']} {item['category']} {item['brand']} {item['colour']} "
-            f"{item['description']} {item.get('unique_characteristics') or ''}"
-        ).strip()
-        text_vec, text_model, text_fb = generate_text_embedding(text_blob)
+        saved_emb = compute_and_save_embeddings(item, repo)
+        img_vec = saved_emb.get("image_embedding")
+        img_model = saved_emb.get("image_model")
+        img_fb = bool(saved_emb.get("is_fallback", True))
 
-        img_vec: Optional[list[float]] = None
-        img_model: Optional[str] = None
-        img_fb = True
         uncertainties: list[str] = []
         visual_features: list[str] = []
         vision_provider = "none"
@@ -331,20 +329,23 @@ def run_vision_detective_agent(
         if not imgs:
             uncertainties.append("No images uploaded; visual similarity weight will be renormalized.")
         else:
-            raw_bytes: Optional[bytes] = None
-            for img in imgs:
-                raw_bytes = decode_image_bytes_from_ref(img.get("image_url", ""))
-                if raw_bytes:
-                    break
-
+            raw_bytes = resolve_first_image_bytes(item, repo)
             if raw_bytes:
-                img_vec, img_model, img_fb = generate_image_embedding(raw_bytes)
                 if img_vec is None:
                     uncertainties.append("Uploaded image could not be decoded into raster pixels.")
 
+                mime = "image/png"
+                try:
+                    with Image.open(io.BytesIO(raw_bytes)) as pil_img:
+                        fmt = (pil_img.format or "PNG").lower()
+                        if fmt in ("png", "jpeg", "webp"):
+                            mime = f"image/{fmt}"
+                except Exception:
+                    pass
+
                 if settings.is_gemini_configured:
                     try:
-                        vis = analyze_image_with_gemini(raw_bytes, "image/png", settings)
+                        vis = analyze_image_with_gemini(raw_bytes, mime, settings)
                         vision_provider = vis.model_used
                         is_gemini_output = True
                         visual_features = [*vis.visible_features, *vis.damage]
@@ -360,16 +361,7 @@ def run_vision_detective_agent(
                         "GEMINI_API_KEY not configured; visual embedding extracted without Gemini Vision claims."
                     )
             else:
-                uncertainties.append("Image URL reference not inline-decodable in local backend.")
-
-        repo.save_item_embeddings(
-            item_id=item["id"],
-            text_embedding=text_vec,
-            image_embedding=img_vec,
-            text_model=text_model,
-            image_model=img_model,
-            is_fallback=bool(text_fb or (img_vec is not None and img_fb)),
-        )
+                uncertainties.append("Image URL reference not decodable or downloadable.")
 
         out = VisionAgentOutput(
             images_count=len(imgs),
@@ -422,24 +414,7 @@ def run_matching_agent(
             if other["id"] == source["id"]:
                 continue
 
-            # Ensure counterpart has embeddings
-            other_emb = repo.get_item_embeddings(other["id"])
-            if other_emb is None:
-                o_text = (
-                    f"{other['item_name']} {other['category']} {other['brand']} {other['colour']} "
-                    f"{other['description']} {other.get('unique_characteristics') or ''}"
-                ).strip()
-                t_vec, t_mod, t_fb = generate_text_embedding(o_text)
-                i_vec, i_mod, i_fb = None, None, True
-                for img in other.get("images") or []:
-                    raw = decode_image_bytes_from_ref(img.get("image_url", ""))
-                    if raw:
-                        i_vec, i_mod, i_fb = generate_image_embedding(raw)
-                        if i_vec is not None:
-                            break
-                other_emb = repo.save_item_embeddings(
-                    other["id"], t_vec, i_vec, t_mod, i_mod, bool(t_fb or (i_vec is not None and i_fb))
-                )
+            other_emb = ensure_item_embeddings(other, repo)
 
             lost_i, found_i = (source, other) if source["item_type"] == "lost" else (other, source)
             lost_e = source_emb if source["item_type"] == "lost" else other_emb

@@ -1,5 +1,6 @@
 import React from 'react';
 import { Filter, RotateCcw } from 'lucide-react';
+import { ITEM_CATEGORIES } from '../constants/categories';
 import type { ItemCategory, ItemReportType, ItemStatus } from '../types';
 
 export interface FilterState {
@@ -12,17 +13,6 @@ interface FilterPanelProps {
   filters: FilterState;
   onChange: (next: FilterState) => void;
 }
-
-const CATEGORIES: ItemCategory[] = [
-  'Electronics',
-  'Keys & Access',
-  'Wallets & IDs',
-  'Bags & Backpacks',
-  'Audio & Wearables',
-  'Academic & Books',
-  'Personal Accessories',
-  'Other',
-];
 
 export const FilterPanel: React.FC<FilterPanelProps> = ({ filters, onChange }) => {
   const hasActive =
@@ -55,7 +45,7 @@ export const FilterPanel: React.FC<FilterPanelProps> = ({ filters, onChange }) =
         className="rounded-xl border border-slate-700/80 bg-slate-900/80 px-3 py-2 text-xs text-slate-200 focus:border-cyan-400/60 focus:outline-none"
       >
         <option value="all">All Categories</option>
-        {CATEGORIES.map((c) => (
+        {ITEM_CATEGORIES.map((c) => (
           <option key={c} value={c}>
             {c}
           </option>

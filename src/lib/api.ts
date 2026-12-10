@@ -4,6 +4,10 @@ export const API_BASE_URL = (
   (import.meta.env.VITE_API_BASE_URL as string | undefined) || 'http://localhost:8000'
 ).replace(/\/+$/, '');
 
+const STORAGE_BUCKET =
+  (import.meta.env.VITE_SUPABASE_STORAGE_BUCKET as string | undefined) || 'item-images';
+const DEFAULT_TIMEOUT_MS = 25000;
+
 export interface ApiErrorPayload {
   error?: {
     code: string;
@@ -31,7 +35,8 @@ async function getAccessToken(): Promise<string | null> {
 
 export async function apiFetch<T>(
   path: string,
-  init: RequestInit = {}
+  init: RequestInit = {},
+  timeoutMs: number = DEFAULT_TIMEOUT_MS
 ): Promise<T> {
   const token = await getAccessToken();
   const headers = new Headers(init.headers);
@@ -42,10 +47,24 @@ export async function apiFetch<T>(
     headers.set('Content-Type', 'application/json');
   }
 
-  const res = await fetch(`${API_BASE_URL}${path}`, {
-    ...init,
-    headers,
-  });
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), timeoutMs);
+
+  let res: Response;
+  try {
+    res = await fetch(`${API_BASE_URL}${path}`, {
+      ...init,
+      headers,
+      signal: init.signal ?? controller.signal,
+    });
+  } catch (err) {
+    if (err instanceof DOMException && err.name === 'AbortError') {
+      throw new ApiRequestError(408, 'REQUEST_TIMEOUT', 'Backend request timed out.');
+    }
+    throw err;
+  } finally {
+    window.clearTimeout(timer);
+  }
 
   if (!res.ok) {
     let code = `HTTP_${res.status}`;
@@ -82,12 +101,12 @@ export async function uploadEvidenceImage(
     const ext = file.name.split('.').pop() || 'png';
     const path = `${userId}/${Date.now()}-${Math.random().toString(36).slice(2, 8)}.${ext}`;
     const { error } = await supabase.storage
-      .from('item-images')
+      .from(STORAGE_BUCKET)
       .upload(path, file, { contentType: file.type, upsert: false });
 
     if (!error) {
       const { data: signed } = await supabase.storage
-        .from('item-images')
+        .from(STORAGE_BUCKET)
         .createSignedUrl(path, 60 * 60 * 24 * 7);
       if (signed?.signedUrl) {
         return { image_url: signed.signedUrl, storage_path: path };
