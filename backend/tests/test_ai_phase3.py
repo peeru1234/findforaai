@@ -49,8 +49,16 @@ def _auth(tok: str) -> dict[str, str]:
     return {"Authorization": f"Bearer {tok}"}
 
 
-def test_gemini_never_fabricates_when_unconfigured(ai_env):
+def test_gemini_never_fabricates_when_unconfigured(ai_env, monkeypatch):
+    import dataclasses
+    import app.main as app_main
+
     client, _ = ai_env
+    monkeypatch.setattr(
+        app_main,
+        "settings",
+        dataclasses.replace(app_main.settings, gemini_api_key=""),
+    )
     png = _make_png_bytes((15, 20, 35), (30, 30, 30))
 
     img_res = client.post(
