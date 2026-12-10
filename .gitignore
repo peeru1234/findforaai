@@ -1,0 +1,25 @@
+# Dependencies & Environment
+node_modules/
+dist/
+dist-ssr/
+*.local
+
+# Environment Secrets (NEVER commit .env files)
+.env
+.env.*
+!.env.example
+backend/.env
+backend/.env.*
+!backend/.env.example
+
+# Python
+backend/.venv/
+**/__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Logs & Editor
+*.log
+.DS_Store
+.vscode/*
+!.vscode/extensions.json

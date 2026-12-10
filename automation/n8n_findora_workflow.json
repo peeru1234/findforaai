@@ -1,0 +1,67 @@
+{
+  "name": "FINDORA AI — New Report & Reminder Automation (n8n Blueprint)",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "findora-new-report",
+        "responseMode": "onReceived"
+      },
+      "name": "Webhook: New Report",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [240, 240]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{$env.FINDORA_API_URL}}/api/agents/investigations/run",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "Authorization", "value": "=Bearer {{$json.bearer_token}}" }
+          ]
+        },
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [
+            { "name": "report_id", "value": "={{$json.payload.report_id}}" }
+          ]
+        }
+      },
+      "name": "HTTP: Trigger LangGraph Investigation",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [500, 240]
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [{ "field": "hours", "hoursInterval": 6 }]
+        }
+      },
+      "name": "Schedule: Every 6h Reminders",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1,
+      "position": [240, 460]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{$env.FINDORA_API_URL}}/api/jobs/reminders/run"
+      },
+      "name": "HTTP: Dispatch Deduplicated Reminders",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [500, 460]
+    }
+  ],
+  "connections": {
+    "Webhook: New Report": {
+      "main": [[{ "node": "HTTP: Trigger LangGraph Investigation", "type": "main", "index": 0 }]]
+    },
+    "Schedule: Every 6h Reminders": {
+      "main": [[{ "node": "HTTP: Dispatch Deduplicated Reminders", "type": "main", "index": 0 }]]
+    }
+  }
+}
